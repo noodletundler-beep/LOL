@@ -1,0 +1,162 @@
+-- main.lua (LÖVE 11.x)
+-- Sandbox: enemy AI with reaction time + hit zones, dev debug tools.
+
+local walls = {
+  {x = 200, y = 100, w = 40, h = 300},
+  {x = 500, y = 200, w = 40, h = 250},
+}
+
+local player = {x = 400, y = 300, size = 16, speed = 200, hp = 100}
+local enemies = {}
+local bullets = {}
+
+local debug = {noclip = false, freeCam = false, overlay = false}
+local cam = {x = 0, y = 0}
+
+-- Helpers -------------------------------------------------------------
+local function aabb(ax, ay, aw, ah, bx, by, bw, bh)
+  return ax < bx + bw and ax + aw > bx and ay < by + bh and ay + ah > by
+end
+
+local function collidesWall(x, y, size)
+  for _, w in ipairs(walls) do
+    if aabb(x - size / 2, y - size / 2, size, size, w.x, w.y, w.w, w.h) then
+      return true
+    end
+  end
+  return false
+end
+
+local function hasLineOfSight(x1, y1, x2, y2)
+  local steps = 40
+  for i = 0, steps do
+    local t = i / steps
+    local px, py = x1 + (x2 - x1) * t, y1 + (y2 - y1) * t
+    if collidesWall(px, py, 2) then return false end
+  end
+  return true
+end
+
+-- Setup ---------------------------------------------------------------
+function love.load()
+  love.window.setTitle("Sandbox")
+  for i = 1, 3 do
+    table.insert(enemies, {
+      x = 100 + i * 150, y = 480, size = 16, hp = 100,
+      reaction = 0.4,      -- seconds before the enemy fires once it sees you
+      seenTimer = 0,
+      cooldown = 0,
+      aimPart = (i == 2) and "head" or "torso", -- AI aim preference
+      alive = true,
+    })
+  end
+end
+
+-- Update --------------------------------------------------------------
+function love.update(dt)
+  -- Player movement
+  local dx, dy = 0, 0
+  if love.keyboard.isDown("w") then dy = -1 elseif love.keyboard.isDown("s") then dy = 1 end
+  if love.keyboard.isDown("a") then dx = -1 elseif love.keyboard.isDown("d") then dx = 1 end
+  local len = math.sqrt(dx * dx + dy * dy)
+  if len > 0 then dx, dy = dx / len, dy / len end
+
+  local nx = player.x + dx * player.speed * dt
+  local ny = player.y + dy * player.speed * dt
+  if debug.noclip or not collidesWall(nx, player.y, player.size) then player.x = nx end
+  if debug.noclip or not collidesWall(player.x, ny, player.size) then player.y = ny end
+
+  -- Free camera (dev only): camera detaches and moves independently
+  if debug.freeCam then
+    if love.keyboard.isDown("up") then cam.y = cam.y - 300 * dt end
+    if love.keyboard.isDown("down") then cam.y = cam.y + 300 * dt end
+    if love.keyboard.isDown("left") then cam.x = cam.x - 300 * dt end
+    if love.keyboard.isDown("right") then cam.x = cam.x + 300 * dt end
+  else
+    cam.x, cam.y = player.x - 400, player.y - 300
+  end
+
+  -- Enemy AI: detect -> wait reaction time -> fire at chosen hit zone
+  for _, e in ipairs(enemies) do
+    if e.alive then
+      e.cooldown = math.max(0, e.cooldown - dt)
+      if hasLineOfSight(e.x, e.y, player.x, player.y) then
+        e.seenTimer = e.seenTimer + dt
+        if e.seenTimer >= e.reaction and e.cooldown == 0 then
+          local tx = player.x
+          local ty = (e.aimPart == "head") and (player.y - player.size) or player.y
+          local ang = math.atan2(ty - e.y, tx - e.x)
+          table.insert(bullets, {
+            x = e.x, y = e.y,
+            vx = math.cos(ang) * 300, vy = math.sin(ang) * 300,
+            life = 2,
+          })
+          e.cooldown = 1.5
+        end
+      else
+        e.seenTimer = 0
+      end
+    end
+  end
+
+  -- Bullets vs player (head zone = top quarter of the player box)
+  for i = #bullets, 1, -1 do
+    local b = bullets[i]
+    b.x, b.y = b.x + b.vx * dt, b.y + b.vy * dt
+    b.life = b.life - dt
+    local hitHead = aabb(b.x, b.y, 2, 2,
+      player.x - player.size / 2, player.y - player.size / 2, player.size, player.size / 4)
+    local hitBody = aabb(b.x, b.y, 2, 2,
+      player.x - player.size / 2, player.y - player.size / 4, player.size, player.size * 3 / 4)
+    if hitHead then
+      player.hp = player.hp - 50
+      table.remove(bullets, i)
+    elseif hitBody then
+      player.hp = player.hp - 20
+      table.remove(bullets, i)
+    elseif b.life <= 0 or collidesWall(b.x, b.y, 2) then
+      table.remove(bullets, i)
+    end
+  end
+end
+
+-- Input ---------------------------------------------------------------
+function love.keypressed(key)
+  if key == "f1" then debug.noclip = not debug.noclip end
+  if key == "f2" then debug.freeCam = not debug.freeCam end
+  if key == "f3" then debug.overlay = not debug.overlay end
+end
+
+-- Draw ----------------------------------------------------------------
+function love.draw()
+  love.graphics.push()
+  love.graphics.translate(-cam.x, -cam.y)
+
+  love.graphics.setColor(0.4, 0.4, 0.4)
+  for _, w in ipairs(walls) do love.graphics.rectangle("fill", w.x, w.y, w.w, w.h) end
+
+  love.graphics.setColor(1, 0.3, 0.3)
+  for _, e in ipairs(enemies) do
+    if e.alive then love.graphics.rectangle("fill", e.x - 8, e.y - 8, 16, 16) end
+  end
+
+  love.graphics.setColor(0.3, 0.8, 1)
+  love.graphics.rectangle("fill", player.x - 8, player.y - 8, 16, 16)
+
+  love.graphics.setColor(1, 1, 0)
+  for _, b in ipairs(bullets) do love.graphics.circle("fill", b.x, b.y, 2) end
+
+  -- Dev-only overlay: shows enemy positions through walls for level debugging
+  if debug.overlay then
+    love.graphics.setColor(1, 1, 1, 0.5)
+    for _, e in ipairs(enemies) do
+      love.graphics.line(player.x, player.y, e.x, e.y)
+    end
+  end
+  love.graphics.pop()
+
+  love.graphics.setColor(1, 1, 1)
+  love.graphics.print(string.format(
+    "HP: %d | F1 noclip:%s | F2 freecam:%s | F3 overlay:%s",
+    player.hp, tostring(debug.noclip), tostring(debug.freeCam), tostring(debug.overlay)), 10, 10)
+end
